@@ -233,13 +233,18 @@ class YoloService extends FletService {
     };
   }
 
-  Future<Map<String, dynamic>> _detect(Uint8List image) async {
+  Future<Map<String, dynamic>> _detect(
+    Uint8List image, {
+    int? receivedAtUs,
+  }) async {
     final yolo = await _requireModel(); // waits while the model is still loading
+    final predictStart = DateTime.now().microsecondsSinceEpoch;
     final result = await yolo.predict(
       image,
       confidenceThreshold: _confidenceThreshold,
       iouThreshold: _iouThreshold,
     );
+    final predictEnd = DateTime.now().microsecondsSinceEpoch;
     final raw = result['boxes'] is List && (result['boxes'] as List).isNotEmpty
         ? result['boxes'] as List
         : (result['detections'] as List? ?? const []);
@@ -251,6 +256,9 @@ class YoloService extends FletService {
         'inference_ms': result['inferenceMs'],
         'post_ms': result['postMs'],
         'accelerator': result['accelerator'],
+        'received_at_us': receivedAtUs,
+        'predict_start_us': predictStart,
+        'predict_end_us': predictEnd,
       },
     };
   }
@@ -317,6 +325,7 @@ class YoloService extends FletService {
   // A new frame supersedes any queued frame so inference never falls behind.
   Future<void> _onFrame(Uint8List packet) async {
     if (packet.length < 4) return;
+    final receivedAtUs = DateTime.now().microsecondsSinceEpoch;
     _pendingPacket = Uint8List.fromList(packet); // own it: buffer may be reused
     if (_processing) return;
     _processing = true;
@@ -326,7 +335,10 @@ class YoloService extends FletService {
         _pendingPacket = null;
         Object reply;
         try {
-          reply = await _detect(Uint8List.sublistView(frame, 4));
+          reply = await _detect(
+            Uint8List.sublistView(frame, 4),
+            receivedAtUs: receivedAtUs,
+          );
         } catch (e) {
           reply = {"error": "$e"};
         }

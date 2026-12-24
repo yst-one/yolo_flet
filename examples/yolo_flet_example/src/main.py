@@ -123,11 +123,14 @@ async def main(page: ft.Page):
                     native = ""
                     if s:
                         native = (
-                            f" · 原生 {float(s.get('speed') or 0):.1f} ms"
-                            f" (pre {float(s.get('pre_ms') or 0):.1f} / "
+                            f" · py→dart {float(s.get('py_to_dart_ms') or 0):.1f}"
+                            f" / method {float(s.get('dart_native_ms') or 0):.1f}"
+                            f" (原生 {float(s.get('speed') or 0):.1f}: "
+                            f"pre {float(s.get('pre_ms') or 0):.1f} / "
                             f"infer {float(s.get('inference_ms') or 0):.1f} / "
                             f"post {float(s.get('post_ms') or 0):.1f}, "
                             f"{s.get('accelerator') or '?'})"
+                            f" / dart→py {float(s.get('dart_to_py_ms') or 0):.1f}"
                         )
                     lines.append(f"{label} + {transport}: {avg:.1f} ms ({len(items)} 目标){native}")
                     stats.value = "\n".join(lines)

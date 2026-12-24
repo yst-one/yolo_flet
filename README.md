@@ -90,7 +90,7 @@ ft.run(main, assets_dir="assets")
 | `await switch_model(src, task=None, *, use_gpu=None, timeout=120) -> dict` | 运行时切换模型 / 加速后端 |
 | `await set_thresholds(confidence_threshold=None, iou_threshold=None, num_items_threshold=None)` | 动态调整阈值 |
 | `await get_model_info() -> dict` | 查询加载状态、任务类型、阈值 |
-| `last_stats: dict` | 最近一次推理的原生耗时分解：`speed` / `pre_ms` / `inference_ms` / `post_ms` / `accelerator` |
+| `last_stats: dict` | 最近一次推理的耗时分解：`total_ms` / `py_to_dart_ms` / `dart_native_ms` / `method_overhead_ms` / `dart_to_py_ms` / `speed` / `pre_ms` / `inference_ms` / `post_ms` / `accelerator` |
 | `on_model_load` / `on_model_error` | 模型加载成功 / 失败事件 |
 | `close()` | 释放等待中的请求 |
 
@@ -107,7 +107,16 @@ ft.run(main, assets_dir="assets")
 
 - `detect_objects` / `detect_frame` 默认走 DataChannel，比 invokeMethod 快约 15 ms（省去 base64/JSON 编解码）。
 - `use_gpu=True` 默认会尝试 NPU → GPU → CPU 阶梯；可通过 `switch_model(..., use_gpu=False)` 切 CPU 对比。
-- 端到端与原生推理的差值主要是 Python ↔ Dart ↔ Native 双通道传输、JPEG 解码与序列化。要进一步压低相机流延迟，建议：
+#### 通道耗时分解（GPU + DataChannel，末帧采样）
+
+| 段 | 耗时 | 说明 |
+|---|---|---|
+| Python → Dart（DataChannel） | **0.5 ms** | 二进制 native port 直传，90 KB JPEG |
+| Dart ↔ Native（MethodChannel + JPEG 解码） | **54.5 ms** | 含原生 24.8 ms（`pre 4.6 / infer 18.8 / post 1.3`），**额外开销 ≈ 29.7 ms** |
+| Dart → Python（DataChannel + JSON 解析） | **8.0 ms** | 回传检测结果 |
+| Python 侧调度 / 结果构造 | ≈ 7 ms | 与 20 帧均值的差 |
+
+也就是说 **Python ↔ Dart 本身仅约 8.5 ms**，真正的大头是 **Dart ↔ Native 的 MethodChannel 往返 + `BitmapFactory.decodeByteArray` JPEG 解码（约 30 ms）**。要进一步压低相机流延迟，建议：
   1. 使用 `ultralytics_yolo` 的原生 `YOLOView` 相机预览（帧不经过 Python）；
   2. 对输入图片做适当缩小/压缩（带宽与精度权衡）；
   3. 换用小输入尺寸（如 320/416）重新导出的量化模型。

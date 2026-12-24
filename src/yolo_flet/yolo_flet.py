@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from typing import Any, Optional
 
 import flet as ft
@@ -57,10 +58,11 @@ class YoloService(ft.Service):
         self._channel: Optional[ft.DataChannel] = None
         self._channel_ready = asyncio.Event()
         self._pending: dict[bytes, asyncio.Future] = {}
+        self._sent_at: dict[bytes, int] = {}
         self._next_id = 0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.last_stats: dict[str, Any] = {}
-        """最近一次推理的原生耗时分解（speed / pre_ms / inference_ms / post_ms / accelerator）。"""
+        """最近一次推理的耗时分解（含各通道段耗时与原生 pre/infer/post）。"""
         # Set BEFORE super().init(): the service is serialized to Flutter there,
         # and Dart only fires data_channel_open if a handler was registered.
         if self.on_data_channel_open is None:
@@ -91,11 +93,33 @@ class YoloService(ft.Service):
             fut.set_exception(RuntimeError(f"Invalid YOLO reply: {exc}"))
             return
         if isinstance(reply, dict) and "error" in reply:
+            self._sent_at.pop(request_id, None)
             fut.set_exception(RuntimeError(str(reply["error"])))
-        else:
-            if isinstance(reply, dict) and isinstance(reply.get("stats"), dict):
-                self.last_stats = reply["stats"]
-            fut.set_result(reply)
+            return
+        if isinstance(reply, dict) and isinstance(reply.get("stats"), dict):
+            stats = dict(reply["stats"])
+            sent_us = self._sent_at.pop(request_id, None)
+            if sent_us is not None:
+                recv_us = time.time_ns() // 1000
+                stats["total_ms"] = (recv_us - sent_us) / 1000.0
+                dart_recv_us = stats.get("received_at_us")
+                if dart_recv_us is not None:
+                    stats["py_to_dart_ms"] = (dart_recv_us - sent_us) / 1000.0
+                predict_start_us = stats.get("predict_start_us")
+                predict_end_us = stats.get("predict_end_us")
+                if predict_start_us is not None and predict_end_us is not None:
+                    stats["dart_native_ms"] = (
+                        predict_end_us - predict_start_us
+                    ) / 1000.0
+                    speed = stats.get("speed")
+                    if speed is not None:
+                        stats["method_overhead_ms"] = (
+                            stats["dart_native_ms"] - float(speed)
+                        )
+                if predict_end_us is not None:
+                    stats["dart_to_py_ms"] = (recv_us - predict_end_us) / 1000.0
+            self.last_stats = stats
+        fut.set_result(reply)
 
     async def _send_frame(self, image: bytes, timeout: float) -> dict[str, Any]:
         if not image:
@@ -105,10 +129,12 @@ class YoloService(ft.Service):
         request_id = self._next_id.to_bytes(4, "little")
         fut = self._pending[request_id] = asyncio.get_running_loop().create_future()
         try:
+            self._sent_at[request_id] = time.time_ns() // 1000
             self._channel.send(request_id + image)
             return await asyncio.wait_for(fut, timeout)
         finally:
             self._pending.pop(request_id, None)
+            self._sent_at.pop(request_id, None)
 
     @staticmethod
     def _parse_boxes(reply: Any) -> list[DetectionResult]:
