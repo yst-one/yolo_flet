@@ -111,30 +111,29 @@ async def main(page: ft.Page):
             for use_gpu in (True, False):
                 label = "GPU" if use_gpu else "CPU"
                 await yolo.switch_model(MODEL_ASSET, use_gpu=use_gpu)
-                for transport in ("channel", "method"):
-                    for _ in range(3):  # 预热
-                        await yolo.detect_objects(image, transport=transport)
-                    n = 20
-                    start = time.perf_counter()
-                    for _ in range(n):
-                        items = await yolo.detect_objects(image, transport=transport)
-                    avg = (time.perf_counter() - start) * 1000 / n
-                    s = yolo.last_stats or {}
-                    native = ""
-                    if s:
-                        native = (
-                            f" · py→dart {float(s.get('py_to_dart_ms') or 0):.1f}"
-                            f" / method {float(s.get('dart_native_ms') or 0):.1f}"
-                            f" (原生 {float(s.get('speed') or 0):.1f}: "
-                            f"pre {float(s.get('pre_ms') or 0):.1f} / "
-                            f"infer {float(s.get('inference_ms') or 0):.1f} / "
-                            f"post {float(s.get('post_ms') or 0):.1f}, "
-                            f"{s.get('accelerator') or '?'})"
-                            f" / dart→py {float(s.get('dart_to_py_ms') or 0):.1f}"
-                        )
-                    lines.append(f"{label} + {transport}: {avg:.1f} ms ({len(items)} 目标){native}")
-                    stats.value = "\n".join(lines)
-                    page.update()
+                for _ in range(3):  # 预热
+                    await yolo.detect_objects(image)
+                n = 20
+                start = time.perf_counter()
+                for _ in range(n):
+                    items = await yolo.detect_objects(image)
+                avg = (time.perf_counter() - start) * 1000 / n
+                s = yolo.last_stats or {}
+                native = ""
+                if s:
+                    native = (
+                        f" · py→dart {float(s.get('py_to_dart_ms') or 0):.1f}"
+                        f" / dart↔native {float(s.get('dart_native_ms') or 0):.1f}"
+                        f" (原生 {float(s.get('speed') or 0):.1f}: "
+                        f"pre {float(s.get('pre_ms') or 0):.1f} / "
+                        f"infer {float(s.get('inference_ms') or 0):.1f} / "
+                        f"post {float(s.get('post_ms') or 0):.1f}, "
+                        f"{s.get('accelerator') or '?'})"
+                        f" / dart→py {float(s.get('dart_to_py_ms') or 0):.1f}"
+                    )
+                lines.append(f"{label} (DataChannel): {avg:.1f} ms ({len(items)} 目标){native}")
+                stats.value = "\n".join(lines)
+                page.update()
         except Exception as exc:
             lines.append(f"基准失败: {exc}")
             stats.value = "\n".join(lines)

@@ -14,8 +14,9 @@ class YoloService extends FletService {
   Future<YOLO>? _model;
   YOLO? _yolo;
 
-  // Latest-frame-wins queue for the camera DataChannel.
+  // Latest-frame-wins queue for the dedicated DataChannel.
   Uint8List? _pendingPacket;
+  int _pendingAtUs = 0;
   bool _processing = false;
 
   String? _activeSrc;
@@ -70,6 +71,7 @@ class YoloService extends FletService {
     _framesSub?.cancel();
     _frames?.close();
     _pendingPacket = null;
+    _pendingAtUs = 0;
     final yolo = _yolo;
     _yolo = null;
     unawaited(yolo?.dispose());
@@ -233,11 +235,16 @@ class YoloService extends FletService {
     };
   }
 
-  Future<Map<String, dynamic>> _detect(
-    Uint8List image, {
-    int? receivedAtUs,
-  }) async {
-    final yolo = await _requireModel(); // waits while the model is still loading
+  Future<Map<String, dynamic>> _detect(Uint8List image, int receivedAtUs) async {
+    // Fast path: avoid awaiting an already-completed Future on every frame.
+    YOLO? yolo = _yolo;
+    if (yolo == null) {
+      await _requireModel();
+      yolo = _yolo;
+    }
+    if (yolo == null) {
+      throw StateError("YoloService is not initialized");
+    }
     final predictStart = DateTime.now().microsecondsSinceEpoch;
     final result = await yolo.predict(
       image,
@@ -263,14 +270,10 @@ class YoloService extends FletService {
     };
   }
 
-  // One-off images: `await yolo.detect_objects(jpeg)` in Python.
+  // Control-plane only: inference images never travel through invokeMethod.
   Future<dynamic> _invokeMethod(String name, dynamic args) async {
     final map = args is Map ? Map<String, dynamic>.from(args) : <String, dynamic>{};
     switch (name) {
-      case "detectObjects":
-        final bytes = map["image_bytes"];
-        if (bytes is! Uint8List) throw ArgumentError("image_bytes is required");
-        return _detect(bytes);
       case "loadModel":
         await _requireModel();
         return {
@@ -320,25 +323,23 @@ class YoloService extends FletService {
     }
   }
 
-  // Camera frames over the DataChannel.
+  // Dedicated DataChannel: the only inference image transport.
   // Python -> Dart: [request id: 4 bytes][JPEG/PNG]; Dart -> Python: [same id][JSON]
   // A new frame supersedes any queued frame so inference never falls behind.
   Future<void> _onFrame(Uint8List packet) async {
     if (packet.length < 4) return;
-    final receivedAtUs = DateTime.now().microsecondsSinceEpoch;
     _pendingPacket = Uint8List.fromList(packet); // own it: buffer may be reused
+    _pendingAtUs = DateTime.now().microsecondsSinceEpoch;
     if (_processing) return;
     _processing = true;
     try {
       while (_pendingPacket != null) {
         final frame = _pendingPacket!;
+        final frameAtUs = _pendingAtUs;
         _pendingPacket = null;
-        Object reply;
+        Map<String, dynamic> reply;
         try {
-          reply = await _detect(
-            Uint8List.sublistView(frame, 4),
-            receivedAtUs: receivedAtUs,
-          );
+          reply = await _detect(Uint8List.sublistView(frame, 4), frameAtUs);
         } catch (e) {
           reply = {"error": "$e"};
         }

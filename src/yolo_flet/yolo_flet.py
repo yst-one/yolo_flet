@@ -20,7 +20,9 @@ _YOLO_TASKS = ("detect", "segment", "semantic", "depth", "classify", "pose", "ob
 
 @ft.control("YoloService")  # must match `case "YoloService":` in Dart
 class YoloService(ft.Service):
-    """YOLO 推理服务，通过 DataChannel 传输相机帧，通过 invokeMethod 传输单图。
+    """YOLO 推理服务，所有推理图像统一走 Dedicated DataChannel（专用二进制数据通道）。
+
+    invokeMethod 仅用于控制面（加载/切换模型、阈值、模型信息），不传输图像数据。
 
     支持 `ultralytics_yolo` 的全部模型来源：
     - Flet assets 中的文件名，例如 `"yolo26n_int8.tflite"`（放在 `assets_dir` 下）
@@ -59,6 +61,7 @@ class YoloService(ft.Service):
         self._channel_ready = asyncio.Event()
         self._pending: dict[bytes, asyncio.Future] = {}
         self._sent_at: dict[bytes, int] = {}
+        self._send_lock = asyncio.Lock()  # 串行化推理请求，避免 Dart 最新帧优先丢帧导致 future 悬挂
         self._next_id = 0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.last_stats: dict[str, Any] = {}
@@ -124,17 +127,18 @@ class YoloService(ft.Service):
     async def _send_frame(self, image: bytes, timeout: float) -> dict[str, Any]:
         if not image:
             raise ValueError("image bytes must not be empty")
-        await asyncio.wait_for(self._channel_ready.wait(), timeout)
-        self._next_id = (self._next_id + 1) & 0xFFFFFFFF
-        request_id = self._next_id.to_bytes(4, "little")
-        fut = self._pending[request_id] = asyncio.get_running_loop().create_future()
-        try:
-            self._sent_at[request_id] = time.time_ns() // 1000
-            self._channel.send(request_id + image)
-            return await asyncio.wait_for(fut, timeout)
-        finally:
-            self._pending.pop(request_id, None)
-            self._sent_at.pop(request_id, None)
+        async with self._send_lock:
+            await asyncio.wait_for(self._channel_ready.wait(), timeout)
+            self._next_id = (self._next_id + 1) & 0xFFFFFFFF
+            request_id = self._next_id.to_bytes(4, "little")
+            fut = self._pending[request_id] = asyncio.get_running_loop().create_future()
+            try:
+                self._sent_at[request_id] = time.time_ns() // 1000
+                self._channel.send(request_id + image)
+                return await asyncio.wait_for(fut, timeout)
+            finally:
+                self._pending.pop(request_id, None)
+                self._sent_at.pop(request_id, None)
 
     @staticmethod
     def _parse_boxes(reply: Any) -> list[DetectionResult]:
@@ -149,31 +153,15 @@ class YoloService(ft.Service):
     async def detect_frame(
         self, image: bytes, timeout: float = 30
     ) -> list[DetectionResult]:
-        """通过 DataChannel 推理一帧图像（适合相机流，需串行等待每次调用）。"""
+        """通过 Dedicated DataChannel 推理一帧图像（单图与相机流统一入口）。"""
         reply = await self._send_frame(image, timeout)
         return self._parse_boxes(reply)
 
     async def detect_objects(
-        self, image: bytes, timeout: float = 30, *, transport: str = "channel"
+        self, image: bytes, timeout: float = 30
     ) -> list[DetectionResult]:
-        """推理单张图片。
-
-        `transport="channel"`（默认）走二进制 DataChannel，避免 invokeMethod 的
-        base64/JSON 编解码开销；`transport="method"` 走传统 invokeMethod。
-        """
-        if not image:
-            raise ValueError("image bytes must not be empty")
-        if transport == "channel":
-            reply = await self._send_frame(image, timeout)
-        elif transport == "method":
-            reply = await self._invoke_method(
-                "detectObjects", {"image_bytes": image}, timeout=timeout
-            )
-            if isinstance(reply, dict) and isinstance(reply.get("stats"), dict):
-                self.last_stats = reply["stats"]
-        else:
-            raise ValueError(f"Unsupported transport: {transport}")
-        return self._parse_boxes(reply)
+        """推理单张图片，等价于 `detect_frame`（同一条 Dedicated DataChannel）。"""
+        return await self.detect_frame(image, timeout)
 
     async def load_model(self, timeout: float = 120) -> dict[str, Any]:
         """等待模型加载完成，返回 `{"loaded": True, "src": ..., "task": ...}`。"""
@@ -240,4 +228,5 @@ class YoloService(ft.Service):
             if not fut.done():
                 fut.set_exception(err)
         self._pending.clear()
+        self._sent_at.clear()
         self._channel_ready.clear()
