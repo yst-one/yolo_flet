@@ -102,6 +102,49 @@ async def main(page: ft.Page):
             info.value = f"设置阈值失败: {exc}"
         page.update()
 
+    async def benchmark(_):
+        btn_bench.disabled = True
+        page.update()
+        lines = []
+        try:
+            image = load_image()
+            for use_gpu in (True, False):
+                label = "GPU" if use_gpu else "CPU"
+                await yolo.switch_model(MODEL_ASSET, use_gpu=use_gpu)
+                for transport in ("channel", "method"):
+                    for _ in range(3):  # 预热
+                        await yolo.detect_objects(image, transport=transport)
+                    n = 20
+                    start = time.perf_counter()
+                    for _ in range(n):
+                        items = await yolo.detect_objects(image, transport=transport)
+                    avg = (time.perf_counter() - start) * 1000 / n
+                    s = yolo.last_stats or {}
+                    native = ""
+                    if s:
+                        native = (
+                            f" · 原生 {float(s.get('speed') or 0):.1f} ms"
+                            f" (pre {float(s.get('pre_ms') or 0):.1f} / "
+                            f"infer {float(s.get('inference_ms') or 0):.1f} / "
+                            f"post {float(s.get('post_ms') or 0):.1f}, "
+                            f"{s.get('accelerator') or '?'})"
+                        )
+                    lines.append(f"{label} + {transport}: {avg:.1f} ms ({len(items)} 目标){native}")
+                    stats.value = "\n".join(lines)
+                    page.update()
+        except Exception as exc:
+            lines.append(f"基准失败: {exc}")
+            stats.value = "\n".join(lines)
+        finally:
+            try:
+                await yolo.switch_model(MODEL_ASSET, use_gpu=True)
+            except Exception:
+                pass
+            btn_bench.disabled = False
+            page.update()
+
+    btn_bench = ft.Button(content="性能基准", on_click=benchmark)
+
     page.add(
         ft.Row([status, progress], spacing=10),
         ft.Row(
@@ -110,6 +153,7 @@ async def main(page: ft.Page):
                 ft.Button(content="连续检测 20 帧", on_click=detect_loop),
                 ft.Button(content="模型信息", on_click=show_info),
                 ft.Button(content="切换阈值", on_click=toggle_threshold),
+                btn_bench,
             ],
             wrap=True,
             spacing=10,

@@ -3,3 +3,4 @@ build/*
 docs/*
 examples/.venv
 examples/build
+.workbuddy/

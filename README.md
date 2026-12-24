@@ -3,9 +3,9 @@
 在 Flet 应用中直接调用 [Ultralytics YOLO Flutter 官方插件](https://pub.dev/packages/ultralytics_yolo) 的推理服务，支持 Android / iOS。
 
 - 最新版本：`flet>=1.1.4` + `ultralytics_yolo ^0.9.9`（Flutter >= 3.47.0 / Dart >= 3.13.0）
-- 两种推理通道：DataChannel 高速相机帧（`detect_frame`）、常规 invokeMethod 单图（`detect_objects`）
-- 返回强类型 `DetectionResult`（像素坐标 + 归一化坐标 + 类别 + 置信度）
-- 支持官方模型 ID、Flet assets、本地绝对路径、`internal://`、远程 URL，支持运行时切换模型与动态调整阈值
+- 单图 / 相机帧统一走高速二进制 DataChannel（`detect_objects` / `detect_frame`），可选 invokeMethod 兼容模式
+- 返回强类型 `DetectionResult`（像素坐标 + 归一化坐标 + 类别 + 置信度），并提供 `last_stats` 原生耗时分解
+- 支持官方模型 ID、Flet assets、本地绝对路径、`internal://`、远程 URL，支持运行时切换模型（含 GPU/CPU 后端）与动态调整阈值
 
 ## 安装
 
@@ -84,14 +84,34 @@ ft.run(main, assets_dir="assets")
 | 成员 | 说明 |
 |---|---|
 | `YoloService(src, task=None, use_gpu=True, confidence_threshold=0.25, iou_threshold=0.5, num_items_threshold=30, ...)` | 创建并自动注册 YOLO 服务 |
-| `await detect_objects(image, timeout=30) -> list[DetectionResult]` | 单图推理（invokeMethod） |
+| `await detect_objects(image, timeout=30, *, transport="channel") -> list[DetectionResult]` | 单图推理；默认 `channel` 走二进制 DataChannel，`transport="method"` 走 invokeMethod |
 | `await detect_frame(image, timeout=30) -> list[DetectionResult]` | 单帧推理（DataChannel，适合相机流，需串行 await） |
 | `await load_model(timeout=120) -> dict` | 等待模型加载完成，返回 `{"loaded", "src", "task"}` |
-| `await switch_model(src, task=None, timeout=120) -> dict` | 运行时切换模型 |
+| `await switch_model(src, task=None, *, use_gpu=None, timeout=120) -> dict` | 运行时切换模型 / 加速后端 |
 | `await set_thresholds(confidence_threshold=None, iou_threshold=None, num_items_threshold=None)` | 动态调整阈值 |
 | `await get_model_info() -> dict` | 查询加载状态、任务类型、阈值 |
+| `last_stats: dict` | 最近一次推理的原生耗时分解：`speed` / `pre_ms` / `inference_ms` / `post_ms` / `accelerator` |
 | `on_model_load` / `on_model_error` | 模型加载成功 / 失败事件 |
 | `close()` | 释放等待中的请求 |
+
+## 性能与调优
+
+真机实测（天玑 9500 / Android 17，`yolo26n_int8.tflite`，640×640，20 帧均值）：
+
+| 后端 + 传输 | 端到端 | 原生耗时分解 |
+|---|---|---|
+| GPU + DataChannel（默认） | **71.3 ms** | 27.8 ms（pre 4.6 / infer 21.8 / post 1.5） |
+| GPU + invokeMethod | 86.9 ms | 32.5 ms |
+| CPU + DataChannel | 89.9 ms | 48.5 ms |
+| CPU + invokeMethod | 110.7 ms | 49.7 ms |
+
+- `detect_objects` / `detect_frame` 默认走 DataChannel，比 invokeMethod 快约 15 ms（省去 base64/JSON 编解码）。
+- `use_gpu=True` 默认会尝试 NPU → GPU → CPU 阶梯；可通过 `switch_model(..., use_gpu=False)` 切 CPU 对比。
+- 端到端与原生推理的差值主要是 Python ↔ Dart ↔ Native 双通道传输、JPEG 解码与序列化。要进一步压低相机流延迟，建议：
+  1. 使用 `ultralytics_yolo` 的原生 `YOLOView` 相机预览（帧不经过 Python）；
+  2. 对输入图片做适当缩小/压缩（带宽与精度权衡）；
+  3. 换用小输入尺寸（如 320/416）重新导出的量化模型。
+- 部分新 SoC（如天玑 9500 + Android 17）的 LiteRT NPU 编译器插件会被系统拒绝，日志出现 `NPU accelerator could not be loaded`，此时自动回退 GPU；骁龙设备可在应用 `pyproject.toml` 的 `[tool.flet.android].gradle_dependencies` 中添加 `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0` 启用 Hexagon NPU。
 
 ### `DetectionResult` 字段
 
@@ -110,7 +130,7 @@ ft.run(main, assets_dir="assets")
 
 ## 示例
 
-`examples/yolo_flet_example` 是可直接在真机运行的完整示例（单次检测、连续帧检测、模型信息）：
+`examples/yolo_flet_example` 是可直接在真机运行的完整示例（单次检测、连续帧检测、模型信息、阈值切换、GPU/CPU × 传输方式性能基准）：
 
 ```bash
 cd examples/yolo_flet_example

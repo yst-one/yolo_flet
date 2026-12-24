@@ -59,6 +59,8 @@ class YoloService(ft.Service):
         self._pending: dict[bytes, asyncio.Future] = {}
         self._next_id = 0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self.last_stats: dict[str, Any] = {}
+        """最近一次推理的原生耗时分解（speed / pre_ms / inference_ms / post_ms / accelerator）。"""
         # Set BEFORE super().init(): the service is serialized to Flutter there,
         # and Dart only fires data_channel_open if a handler was registered.
         if self.on_data_channel_open is None:
@@ -91,6 +93,8 @@ class YoloService(ft.Service):
         if isinstance(reply, dict) and "error" in reply:
             fut.set_exception(RuntimeError(str(reply["error"])))
         else:
+            if isinstance(reply, dict) and isinstance(reply.get("stats"), dict):
+                self.last_stats = reply["stats"]
             fut.set_result(reply)
 
     async def _send_frame(self, image: bytes, timeout: float) -> dict[str, Any]:
@@ -124,14 +128,25 @@ class YoloService(ft.Service):
         return self._parse_boxes(reply)
 
     async def detect_objects(
-        self, image: bytes, timeout: float = 30
+        self, image: bytes, timeout: float = 30, *, transport: str = "channel"
     ) -> list[DetectionResult]:
-        """通过常规 invokeMethod 推理单张图片（适合一次性调用）。"""
+        """推理单张图片。
+
+        `transport="channel"`（默认）走二进制 DataChannel，避免 invokeMethod 的
+        base64/JSON 编解码开销；`transport="method"` 走传统 invokeMethod。
+        """
         if not image:
             raise ValueError("image bytes must not be empty")
-        reply = await self._invoke_method(
-            "detectObjects", {"image_bytes": image}, timeout=timeout
-        )
+        if transport == "channel":
+            reply = await self._send_frame(image, timeout)
+        elif transport == "method":
+            reply = await self._invoke_method(
+                "detectObjects", {"image_bytes": image}, timeout=timeout
+            )
+            if isinstance(reply, dict) and isinstance(reply.get("stats"), dict):
+                self.last_stats = reply["stats"]
+        else:
+            raise ValueError(f"Unsupported transport: {transport}")
         return self._parse_boxes(reply)
 
     async def load_model(self, timeout: float = 120) -> dict[str, Any]:
@@ -139,16 +154,25 @@ class YoloService(ft.Service):
         return await self._invoke_method("loadModel", timeout=timeout)
 
     async def switch_model(
-        self, src: str, task: Optional[str] = None, timeout: float = 120
+        self,
+        src: str,
+        task: Optional[str] = None,
+        *,
+        use_gpu: Optional[bool] = None,
+        timeout: float = 120,
     ) -> dict[str, Any]:
         """运行时切换模型；支持 asset 名、官方模型 ID、URL 或绝对路径。"""
         if task is not None and task not in _YOLO_TASKS:
             raise ValueError(f"Unsupported task: {task}")
         reply = await self._invoke_method(
-            "switchModel", {"src": src, "task": task}, timeout=timeout
+            "switchModel",
+            {"src": src, "task": task, "use_gpu": use_gpu},
+            timeout=timeout,
         )
         self.src = src
         self.task = task
+        if use_gpu is not None:
+            self.use_gpu = use_gpu
         self.update()  # 同步属性到 Dart，避免下一次页面更新时回退到旧模型
         return reply
 

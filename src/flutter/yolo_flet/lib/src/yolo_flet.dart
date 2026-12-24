@@ -180,7 +180,8 @@ class YoloService extends FletService {
     }
   }
 
-  static double _num(Map<String, dynamic> map, List<String> keys, [double fallback = 0]) {
+  static double _num(Map<dynamic, dynamic> map, List<String> keys,
+      [double fallback = 0]) {
     for (final key in keys) {
       final v = map[key];
       if (v is num) return v.toDouble();
@@ -189,20 +190,21 @@ class YoloService extends FletService {
   }
 
   /// Normalizes a native box/detection map into the flat DetectionResult schema.
+  /// Reads directly from the native map without cloning it (hot path per frame).
   static Map<String, dynamic> _normalizeBox(dynamic raw) {
     if (raw is! Map) return <String, dynamic>{};
-    final box = raw.map((k, v) => MapEntry(k.toString(), v));
+    final box = raw as Map<dynamic, dynamic>;
     final bounding = box['boundingBox'] is Map
-        ? (box['boundingBox'] as Map).map((k, v) => MapEntry(k.toString(), v))
+        ? box['boundingBox'] as Map<dynamic, dynamic>
         : box;
     final normalized = box['normalizedBox'] is Map
-        ? (box['normalizedBox'] as Map).map((k, v) => MapEntry(k.toString(), v))
+        ? box['normalizedBox'] as Map<dynamic, dynamic>
         : box;
 
-    final x1 = _num(bounding, ['x1', 'left']);
-    final y1 = _num(bounding, ['y1', 'top']);
-    final x2 = _num(bounding, ['x2', 'right']);
-    final y2 = _num(bounding, ['y2', 'bottom']);
+    final x1 = _num(bounding, const ['x1', 'left']);
+    final y1 = _num(bounding, const ['y1', 'top']);
+    final x2 = _num(bounding, const ['x2', 'right']);
+    final y2 = _num(bounding, const ['y2', 'bottom']);
 
     final className = (box['className'] ??
             box['class_name'] ??
@@ -217,21 +219,21 @@ class YoloService extends FletService {
       'y1': y1,
       'x2': x2,
       'y2': y2,
-      'x1_norm': _num(normalized, ['x1_norm', 'x1Norm', 'x1n', 'left'],
+      'x1_norm': _num(normalized, const ['x1_norm', 'x1Norm', 'x1n', 'left'],
           x1 == 0 ? 0 : x1 / 640),
-      'y1_norm': _num(normalized, ['y1_norm', 'y1Norm', 'y1n', 'top'],
+      'y1_norm': _num(normalized, const ['y1_norm', 'y1Norm', 'y1n', 'top'],
           y1 == 0 ? 0 : y1 / 640),
-      'x2_norm': _num(normalized, ['x2_norm', 'x2Norm', 'x2n', 'right'],
+      'x2_norm': _num(normalized, const ['x2_norm', 'x2Norm', 'x2n', 'right'],
           x2 == 0 ? 0 : x2 / 640),
-      'y2_norm': _num(normalized, ['y2_norm', 'y2Norm', 'y2n', 'bottom'],
+      'y2_norm': _num(normalized, const ['y2_norm', 'y2Norm', 'y2n', 'bottom'],
           y2 == 0 ? 0 : y2 / 640),
       'class_': className,
       'class_name': className,
-      'confidence': _num(box, ['confidence', 'conf', 'score']),
+      'confidence': _num(box, const ['confidence', 'conf', 'score']),
     };
   }
 
-  Future<List<Map<String, dynamic>>> _detect(Uint8List image) async {
+  Future<Map<String, dynamic>> _detect(Uint8List image) async {
     final yolo = await _requireModel(); // waits while the model is still loading
     final result = await yolo.predict(
       image,
@@ -241,7 +243,16 @@ class YoloService extends FletService {
     final raw = result['boxes'] is List && (result['boxes'] as List).isNotEmpty
         ? result['boxes'] as List
         : (result['detections'] as List? ?? const []);
-    return raw.map(_normalizeBox).toList();
+    return {
+      'boxes': raw.map(_normalizeBox).toList(),
+      'stats': {
+        'speed': result['speed'],
+        'pre_ms': result['preMs'],
+        'inference_ms': result['inferenceMs'],
+        'post_ms': result['postMs'],
+        'accelerator': result['accelerator'],
+      },
+    };
   }
 
   // One-off images: `await yolo.detect_objects(jpeg)` in Python.
@@ -262,7 +273,11 @@ class YoloService extends FletService {
       case "switchModel":
         final src = map["src"] as String?;
         if (src == null || src.isEmpty) throw ArgumentError("src is required");
-        await _reloadModel(src: src, task: map["task"] as String?);
+        await _reloadModel(
+          src: src,
+          task: map["task"] as String?,
+          useGpu: map["use_gpu"] as bool?,
+        );
         if (!_loaded) {
           throw StateError("Model '$src' failed to load: $_loadError");
         }
@@ -311,7 +326,7 @@ class YoloService extends FletService {
         _pendingPacket = null;
         Object reply;
         try {
-          reply = {"boxes": await _detect(Uint8List.sublistView(frame, 4))};
+          reply = await _detect(Uint8List.sublistView(frame, 4));
         } catch (e) {
           reply = {"error": "$e"};
         }
