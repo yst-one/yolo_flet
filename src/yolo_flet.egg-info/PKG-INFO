@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: yolo-flet
-Version: 0.2.0
+Version: 0.3.0
 Summary: Ultralytics YOLO inference service for Flet (Android & iOS)
 Author: yst-one
 Project-URL: Homepage, https://github.com/yst-one/yolo_flet
@@ -27,7 +27,7 @@ Requires-Dist: flet>=1.1.4
 
 ```toml
 dependencies = [
-  "yolo-flet>=0.2.0",
+  "yolo-flet>=0.3.0",
   "flet>=1.1.4",
 ]
 ```
@@ -210,19 +210,19 @@ print(f"总 {s['total_ms']:.1f} ms | py→dart {s['py_to_dart_ms']:.1f} "
 
 | 后端（均走 Dedicated DataChannel） | 端到端 | 原生耗时分解 |
 |---|---|---|
-| GPU（默认） | **70.1 ms** | 24.8 ms（pre 4.6 / infer 18.8 / post 1.3） |
-| CPU | 95.1 ms | 58.9 ms（pre 4.5 / infer 53.1 / post 1.3） |
+| GPU（默认） | **67.3 ms** | 25.8 ms（pre 4.7 / infer 19.3 / post 1.9） |
+| CPU | 104.8 ms | 60.4 ms（pre 4.6 / infer 54.2 / post 1.7） |
 
 #### 通道耗时分解（GPU，末帧采样）
 
 | 段 | 耗时 | 说明 |
 |---|---|---|
-| Python → Dart（DataChannel） | **0.5 ms** | 二进制 native port 直传，90 KB JPEG |
-| Dart ↔ Native（MethodChannel + JPEG 解码） | **54.5 ms** | 含原生 24.8 ms，额外开销 ≈ 29.7 ms |
-| Dart → Python（DataChannel + JSON 解析） | **8.0 ms** | 回传检测结果 |
-| Python 侧调度 / 结果构造 | ≈ 7 ms | 与 20 帧均值的差 |
+| Python → Dart（DataChannel） | **0.3 ms** | 二进制 native port 直传，90 KB JPEG |
+| Dart ↔ Native（MethodChannel + JPEG 解码） | **52.4 ms** | 含原生 25.8 ms，额外开销 ≈ 26.6 ms |
+| Dart → Python（DataChannel + JSON 解析） | **6.2 ms** | 回传检测结果 |
+| Python 侧调度 / 结果构造 | ≈ 8 ms | 与 20 帧均值的差 |
 
-**Python ↔ Dart 本身仅约 8.5 ms**，剩余瓶颈是 Dart ↔ Native 的 MethodChannel 往返与 `BitmapFactory.decodeByteArray` JPEG 解码（约 30 ms）。要进一步提速：
+**Python ↔ Dart 本身仅约 6.5 ms**，剩余瓶颈是 Dart ↔ Native 的 MethodChannel 往返与 `BitmapFactory.decodeByteArray` JPEG 解码（约 27 ms）。要进一步提速：
 
 1. 使用 `ultralytics_yolo` 的原生 `YOLOView` 相机预览（帧不经过 Python）；
 2. 对输入图片做适当缩小/压缩（带宽与精度权衡）；

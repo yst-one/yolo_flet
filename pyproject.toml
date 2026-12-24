@@ -1,6 +1,6 @@
 [project]
 name = "yolo-flet"
-version = "0.2.0"
+version = "0.3.0"
 description = "Ultralytics YOLO inference service for Flet (Android & iOS)"
 readme = "README.md"
 requires-python = ">=3.10"

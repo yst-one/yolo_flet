@@ -14,7 +14,7 @@
 
 ```toml
 dependencies = [
-  "yolo-flet>=0.2.0",
+  "yolo-flet>=0.3.0",
   "flet>=1.1.4",
 ]
 ```
